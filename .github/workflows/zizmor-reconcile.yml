@@ -115,6 +115,7 @@ jobs:
           SCANNER_TOKEN: ${{ steps.app-token-org.outputs.token }}
         run: |
           sarif="${RUNNER_TEMP}/zizmor.sarif"
+          exitcode=0
           docker run --rm \
             --volume "${GITHUB_WORKSPACE}/target:/workspace:ro" \
             --volume "${GITHUB_WORKSPACE}/.zizmor-shared:/zizmor-config:ro" \
@@ -125,9 +126,7 @@ jobs:
             --persona=regular \
             --min-severity=medium \
             --config=/zizmor-config/.github/zizmor.yml \
-            -- . | tee "${sarif}" || true
-
-          exitcode="${PIPESTATUS[0]}"
+            -- . > "${sarif}" || exitcode=$?
 
           if [[ -s "${sarif}" ]] && jq -e '(.runs | type == "array") and (.runs | length > 0)' "${sarif}" >/dev/null 2>&1; then
             sarif_valid=true
@@ -135,6 +134,7 @@ jobs:
             sarif_valid=false
           fi
           echo "sarif-valid=${sarif_valid}" >> "${GITHUB_OUTPUT}"
+          echo "zizmor exit code ${exitcode}, SARIF valid: ${sarif_valid}"
 
           case "${exitcode}" in
             0)
