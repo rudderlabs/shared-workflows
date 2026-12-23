@@ -50,9 +50,9 @@ jobs:
             exit 1
           fi
 
-      # Mint a token scoped to the target repo only, with the permissions
-      # needed for zizmor (contents/metadata for ref resolution) plus
-      # security_events: write so we can POST the SARIF back.
+      # Mint a token scoped to the target repo only, for the checkout
+      # (contents/metadata) plus security_events: write so we can POST the
+      # SARIF back. zizmor itself uses the read-only org-wide token below.
       - name: Mint scanner token (target repo scope)
         id: app-token
         uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
@@ -129,7 +129,7 @@ jobs:
 
           exitcode="${PIPESTATUS[0]}"
 
-          if [[ -s "${sarif}" ]] && jq empty "${sarif}" 2>/dev/null; then
+          if [[ -s "${sarif}" ]] && jq -e '(.runs | type == "array") and (.runs | length > 0)' "${sarif}" >/dev/null 2>&1; then
             sarif_valid=true
           else
             sarif_valid=false
@@ -137,12 +137,11 @@ jobs:
           echo "sarif-valid=${sarif_valid}" >> "${GITHUB_OUTPUT}"
 
           case "${exitcode}" in
-            0|1)
-              # Exit 1 is a fatal zizmor error: with --format=sarif, findings
-              # exit 0. Either way a valid SARIF must exist; otherwise the
-              # upload would be skipped silently and alerts would stay stale.
+            0)
+              # With --format=sarif, findings exit 0 and exit 1 is a fatal
+              # error. A clean scan still has one run with empty results.
               if [[ "${sarif_valid}" != "true" ]]; then
-                echo "::error::zizmor exited ${exitcode} without a valid SARIF"
+                echo "::error::zizmor exited 0 without a valid SARIF"
                 exit 1
               fi
               ;;
