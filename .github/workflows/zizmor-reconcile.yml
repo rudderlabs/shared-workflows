@@ -104,7 +104,7 @@ jobs:
             --volume "${GITHUB_WORKSPACE}/.zizmor-shared:/zizmor-config:ro" \
             --workdir "/workspace" \
             --env "GH_TOKEN=${SCANNER_TOKEN}" \
-            "ghcr.io/zizmorcore/zizmor:1.23.1@sha256:a58f658823d78dd38762f1ce44e31265d636bbfb8b1462cef1dfb1af788d3b86" \
+            "ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516" \
             --format=sarif \
             --persona=regular \
             --min-severity=medium \
