@@ -65,6 +65,22 @@ jobs:
           permission-metadata: read
           permission-security-events: write
 
+      # Read-only, org-wide token for zizmor's online audits only. The
+      # impostor-commit audit lists tags of every repo that the target
+      # references via `uses:`, including private rudderlabs repos; the
+      # target-scoped token cannot read those and zizmor aborts without
+      # producing a SARIF. Never pass this token to a step that writes, and
+      # never add a write permission here.
+      - name: Mint scanner token (org-wide read access for action ref resolution)
+        id: app-token-org
+        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        with:
+          app-id: ${{ vars.ZIZMOR_SCANNER_APP_ID }}
+          private-key: ${{ secrets.ZIZMOR_SCANNER_PRIVATE_KEY }}
+          owner: rudderlabs # zizmor: ignore[github-app] org-wide read-only scanner token (contents+metadata: read); breadth is intentional for action-ref resolution, write exposure is nil
+          permission-contents: read
+          permission-metadata: read
+
       - name: Checkout target repo
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -96,7 +112,7 @@ jobs:
       - name: Run zizmor
         id: zizmor
         env:
-          SCANNER_TOKEN: ${{ steps.app-token.outputs.token }}
+          SCANNER_TOKEN: ${{ steps.app-token-org.outputs.token }}
         run: |
           sarif="${RUNNER_TEMP}/zizmor.sarif"
           docker run --rm \
@@ -114,13 +130,22 @@ jobs:
           exitcode="${PIPESTATUS[0]}"
 
           if [[ -s "${sarif}" ]] && jq empty "${sarif}" 2>/dev/null; then
-            echo "sarif-valid=true" >> "${GITHUB_OUTPUT}"
+            sarif_valid=true
           else
-            echo "sarif-valid=false" >> "${GITHUB_OUTPUT}"
+            sarif_valid=false
           fi
+          echo "sarif-valid=${sarif_valid}" >> "${GITHUB_OUTPUT}"
 
           case "${exitcode}" in
-            0|1) ;; # clean or findings — both OK
+            0|1)
+              # Exit 1 is a fatal zizmor error: with --format=sarif, findings
+              # exit 0. Either way a valid SARIF must exist; otherwise the
+              # upload would be skipped silently and alerts would stay stale.
+              if [[ "${sarif_valid}" != "true" ]]; then
+                echo "::error::zizmor exited ${exitcode} without a valid SARIF"
+                exit 1
+              fi
+              ;;
             3)   echo "::warning::No auditable inputs in target repo"; echo "skip=true" >> "${GITHUB_OUTPUT}" ;;
             *)   echo "::error::zizmor failed with exit code ${exitcode}"; exit "${exitcode}" ;;
           esac
