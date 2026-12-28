@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (Block unlisted outbound calls)
         uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
         with:
           egress-policy: block
@@ -46,10 +46,10 @@ jobs:
         run: |
           target="${RUNNER_TEMP}/target.json"
           jq '(.client_payload // .inputs // {})
-              | {repo: (.repo // "" | tostring), sha: (.sha // "" | tostring), branch: (.default_branch // "" | tostring)}' \
+              | {repo: (.repo // "" | tostring), sha: (if .sha == null then "" else .sha end | tostring), branch: (.default_branch // "" | tostring)}' \
             "${GITHUB_EVENT_PATH}" > "${target}"
 
-          if ! jq -e '.repo | test("\\A[A-Za-z0-9._-]+\\z")' "${target}" >/dev/null; then
+          if ! jq -e '.repo | test("\\A[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*\\z")' "${target}" >/dev/null; then
             echo "::error::payload field 'repo' is missing or invalid"
             exit 1
           fi
@@ -205,6 +205,7 @@ jobs:
             -F "sarif=@${RUNNER_TEMP}/sarif.b64" \
             > "${RUNNER_TEMP}/upload.log" 2>&1 || exitcode=$?
           if [[ "${exitcode}" -ne 0 ]]; then
-            echo "::error::upload failed with exit code ${exitcode}"
+            status=$(grep -oE -m1 'HTTP [0-9]{3}' "${RUNNER_TEMP}/upload.log" || true)
+            echo "::error::upload failed with exit code ${exitcode} ${status}"
             exit 1
           fi
