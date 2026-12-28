@@ -25,30 +25,47 @@ jobs:
   reconcile:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    concurrency:
-      group: zizmor-reconcile-${{ github.event.client_payload.repo || inputs.repo }}
-      cancel-in-progress: true
-    env:
-      TARGET_REPO: ${{ github.event.client_payload.repo || inputs.repo }}
-      TARGET_SHA_INPUT: ${{ github.event.client_payload.sha || inputs.sha }}
-      TARGET_BRANCH: ${{ github.event.client_payload.default_branch || inputs.default_branch }}
 
     steps:
-      - name: Harden the runner (Audit all outbound calls)
+      - name: Harden the runner (Block unlisted outbound calls)
         uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          disable-telemetry: true
+          allowed-endpoints: >
+            api.github.com:443
+            ghcr.io:443
+            github.com:443
+            pkg-containers.githubusercontent.com:443
+            tuf-repo-cdn.sigstore.dev:443
 
-      - name: Validate dispatch payload
+      # Later steps read the target from this file. Do not pass it through
+      # `env:` or `with:` values that are not masked.
+      - name: Load target
+        id: target
         run: |
-          if [[ -z "${TARGET_REPO}" ]]; then
-            echo "::error::dispatch payload missing 'repo'"
+          target="${RUNNER_TEMP}/target.json"
+          jq '(.client_payload // .inputs // {})
+              | {repo: (.repo // "" | tostring), sha: (if .sha == null then "" else .sha end | tostring), branch: (.default_branch // "" | tostring)}' \
+            "${GITHUB_EVENT_PATH}" > "${target}"
+
+          if ! jq -e '.repo | test("\\A[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*\\z")' "${target}" >/dev/null; then
+            echo "::error::payload field 'repo' is missing or invalid"
             exit 1
           fi
-          if [[ -z "${TARGET_BRANCH}" ]]; then
-            echo "::error::dispatch payload missing 'default_branch' — refuse to guess, SARIF would mis-attribute"
+          repo=$(jq -r '.repo' "${target}")
+          echo "::add-mask::${repo}"
+
+          if ! jq -e '.sha | test("\\A([0-9a-f]{40})?\\z")' "${target}" >/dev/null; then
+            echo "::error::payload field 'sha' must be a full commit SHA"
             exit 1
           fi
+          # No fallback branch: a guess would attribute the SARIF incorrectly.
+          if ! git check-ref-format "refs/heads/$(jq -r '.branch' "${target}")"; then
+            echo "::error::payload field 'default_branch' is missing or invalid"
+            exit 1
+          fi
+          echo "repo=${repo}" >> "${GITHUB_OUTPUT}"
 
       # Mint a token scoped to the target repo only, for the checkout
       # (contents/metadata) plus security_events: write so we can POST the
@@ -60,7 +77,7 @@ jobs:
           app-id: ${{ vars.ZIZMOR_SCANNER_APP_ID }}
           private-key: ${{ secrets.ZIZMOR_SCANNER_PRIVATE_KEY }}
           owner: rudderlabs
-          repositories: ${{ env.TARGET_REPO }}
+          repositories: ${{ steps.target.outputs.repo }}
           permission-contents: read
           permission-metadata: read
           permission-security-events: write
@@ -81,22 +98,33 @@ jobs:
           permission-contents: read
           permission-metadata: read
 
-      - name: Checkout target repo
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: rudderlabs/${{ env.TARGET_REPO }}
-          ref: ${{ env.TARGET_SHA_INPUT || env.TARGET_BRANCH }}
-          token: ${{ steps.app-token.outputs.token }}
-          path: target
-          persist-credentials: false
-
-      - name: Resolve target SHA
-        id: sha
-        working-directory: target
+      - name: Fetch target
+        env:
+          TARGET_TOKEN: ${{ steps.app-token.outputs.token }}
+          GIT_LFS_SKIP_SMUDGE: "1"
+          GIT_TERMINAL_PROMPT: "0"
         run: |
-          resolved=$(git rev-parse HEAD)
-          echo "sha=${resolved}" >> "$GITHUB_OUTPUT"
-          echo "Resolved target SHA: ${resolved}"
+          repo=$(jq -r '.repo' "${RUNNER_TEMP}/target.json")
+          ref=$(jq -r 'if .sha != "" then .sha else "refs/heads/" + .branch end' "${RUNNER_TEMP}/target.json")
+          auth=$(printf 'x-access-token:%s' "${TARGET_TOKEN}" | base64 -w0)
+          echo "::add-mask::${auth}"
+
+          fetch_target() {
+            git init --quiet target &&
+              GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+                git -C target fetch --quiet --no-tags --depth=1 \
+                "https://github.com/rudderlabs/${repo}.git" "${ref}" &&
+              git -C target checkout --quiet --detach FETCH_HEAD
+          }
+
+          exitcode=0
+          fetch_target > "${RUNNER_TEMP}/fetch.log" 2>&1 || exitcode=$?
+          if [[ "${exitcode}" -ne 0 ]]; then
+            echo "::error::fetch failed with exit code ${exitcode}"
+            exit 1
+          fi
 
       - name: Checkout shared zizmor config
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -126,7 +154,7 @@ jobs:
             --persona=regular \
             --min-severity=medium \
             --config=/zizmor-config/.github/zizmor.yml \
-            -- . > "${sarif}" || exitcode=$?
+            -- . > "${sarif}" 2> "${RUNNER_TEMP}/zizmor.log" || exitcode=$?
 
           if [[ -s "${sarif}" ]] && jq -e '(.runs | type == "array") and (.runs | length > 0)' "${sarif}" >/dev/null 2>&1; then
             sarif_valid=true
@@ -153,8 +181,10 @@ jobs:
         if: steps.zizmor.outputs.sarif-valid == 'true' && steps.zizmor.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          TARGET_SHA: ${{ steps.sha.outputs.sha }}
         run: |
+          repo=$(jq -r '.repo' "${RUNNER_TEMP}/target.json")
+          branch=$(jq -r '.branch' "${RUNNER_TEMP}/target.json")
+          sha=$(git -C target rev-parse HEAD)
           sarif="${RUNNER_TEMP}/zizmor.sarif"
           # Stamp automationDetails.id so GHAS pairs this baseline with PR
           # analyses uploaded under category "zizmor" by zizmor.yml. The
@@ -164,10 +194,18 @@ jobs:
             "${sarif}" > "${sarif}.cat"
           mv "${sarif}.cat" "${sarif}"
           gzip -c "${sarif}" | base64 -w0 > "${RUNNER_TEMP}/sarif.b64"
+
+          exitcode=0
           gh api \
             --method POST \
             -H "Accept: application/vnd.github+json" \
-            "/repos/rudderlabs/${TARGET_REPO}/code-scanning/sarifs" \
-            -f commit_sha="${TARGET_SHA}" \
-            -f ref="refs/heads/${TARGET_BRANCH}" \
-            -F "sarif=@${RUNNER_TEMP}/sarif.b64"
+            "/repos/rudderlabs/${repo}/code-scanning/sarifs" \
+            -f commit_sha="${sha}" \
+            -f ref="refs/heads/${branch}" \
+            -F "sarif=@${RUNNER_TEMP}/sarif.b64" \
+            > "${RUNNER_TEMP}/upload.log" 2>&1 || exitcode=$?
+          if [[ "${exitcode}" -ne 0 ]]; then
+            status=$(grep -oE -m1 'HTTP [0-9]{3}' "${RUNNER_TEMP}/upload.log" || true)
+            echo "::error::upload failed with exit code ${exitcode} ${status}"
+            exit 1
+          fi

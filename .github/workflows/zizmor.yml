@@ -75,6 +75,7 @@ jobs:
         id: zizmor
         run: |
           sarif="${RUNNER_TEMP}/zizmor.sarif"
+          exitcode=0
           docker run --rm \
             --volume "${GITHUB_WORKSPACE}:/workspace:ro" \
             --workdir "/workspace" \
@@ -84,9 +85,7 @@ jobs:
             --persona=regular \
             --min-severity=medium \
             --config=.zizmor-shared/.github/zizmor.yml \
-            -- . | tee "${sarif}" || true
-
-          exitcode="${PIPESTATUS[0]}"
+            -- . > "${sarif}" || exitcode=$?
 
           if [[ -s "${sarif}" ]] && jq empty "${sarif}" 2>/dev/null; then
             echo "sarif-valid=true" >> "${GITHUB_OUTPUT}"
