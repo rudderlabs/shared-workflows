@@ -28,7 +28,7 @@ jobs:
 
     steps:
       - name: Harden the runner (Block unlisted outbound calls)
-        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           disable-telemetry: true
@@ -72,7 +72,7 @@ jobs:
       # SARIF back. zizmor itself uses the read-only org-wide token below.
       - name: Mint scanner token (target repo scope)
         id: app-token
-        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.ZIZMOR_SCANNER_APP_ID }}
           private-key: ${{ secrets.ZIZMOR_SCANNER_PRIVATE_KEY }}
@@ -90,7 +90,7 @@ jobs:
       # never add a write permission here.
       - name: Mint scanner token (org-wide read access for action ref resolution)
         id: app-token-org
-        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.ZIZMOR_SCANNER_APP_ID }}
           private-key: ${{ secrets.ZIZMOR_SCANNER_PRIVATE_KEY }}
