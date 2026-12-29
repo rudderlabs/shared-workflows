@@ -69,7 +69,8 @@ jobs:
             .github/zizmor.yml
           sparse-checkout-cone-mode: false
 
-      # Exit codes: 0 = clean, 1 = findings, 3 = no inputs, other = error.
+      # Exit codes with --format=sarif: 0 = scan completed, with or without
+      # findings, 3 = no inputs, other = error.
       # SARIF is uploaded only when valid (see next step).
       - name: Run zizmor
         id: zizmor
@@ -87,14 +88,20 @@ jobs:
             --config=.zizmor-shared/.github/zizmor.yml \
             -- . > "${sarif}" || exitcode=$?
 
-          if [[ -s "${sarif}" ]] && jq empty "${sarif}" 2>/dev/null; then
-            echo "sarif-valid=true" >> "${GITHUB_OUTPUT}"
+          if [[ -s "${sarif}" ]] && jq -e '(.runs | type == "array") and (.runs | length > 0)' "${sarif}" >/dev/null 2>&1; then
+            sarif_valid=true
           else
-            echo "sarif-valid=false" >> "${GITHUB_OUTPUT}"
+            sarif_valid=false
           fi
+          echo "sarif-valid=${sarif_valid}" >> "${GITHUB_OUTPUT}"
 
           case "${exitcode}" in
-            0|1) ;; # clean or findings — both OK
+            0)
+              if [[ "${sarif_valid}" != "true" ]]; then
+                echo "::error::zizmor exited 0 without a valid SARIF"
+                exit 1
+              fi
+              ;;
             3)   echo "::warning::No auditable inputs in this repository" ;;
             *)   echo "::error::zizmor failed with exit code ${exitcode}"; exit "${exitcode}" ;;
           esac
